@@ -5,6 +5,7 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 
+from hypax.manifolds.poincare_ball._math import safe_arccosh, safe_norm
 
 def _normalize_axis(axis: int, ndim: int) -> int:
     if axis < 0:
@@ -13,11 +14,10 @@ def _normalize_axis(axis: int, ndim: int) -> int:
         raise ValueError(f"Axis {axis} is out of bounds for ndim={ndim}")
     return axis
 
-
 def _align_axes_for_reduction(
-    x: jax.Array,
-    manifold_axis: int,
-    reduce_axis: int,
+        x: jax.Array,
+        manifold_axis: int,
+        reduce_axis: int,
 ) -> tuple[jax.Array, list[int], int]:
     ndim = x.ndim
     man = _normalize_axis(manifold_axis, ndim)
@@ -28,7 +28,6 @@ def _align_axes_for_reduction(
     axes = [i for i in range(ndim) if i not in (red, man)] + [red, man]
     permuted = jnp.transpose(x, axes)
     return permuted, axes, red
-
 
 def _restore_axes(
     data: jax.Array,
@@ -47,13 +46,11 @@ def _restore_axes(
 
     return restored
 
-
 def _l_prime(y: jax.Array) -> jax.Array:
     cond = y < 1e-12
     safe_y = jnp.maximum(y, 1e-12)
-    val = 2.0 * jnp.arccosh(1 + 2.0 * safe_y) / jnp.sqrt(safe_y**2 + safe_y)
+    val = 2.0 * safe_arccosh(1 + 2.0 * safe_y) / jnp.sqrt(safe_y**2 + safe_y)
     return jnp.where(cond, 4.0, val)
-
 
 def _frechet_ball_forward(
     X: jax.Array,
@@ -88,8 +85,9 @@ def _frechet_ball_forward(
         eta = (a_term + c * c_term - sqrt_term) / denom_eta
         candidate = jnp.expand_dims(eta, axis=-1) * b_term
 
-        diff_norm = jnp.linalg.norm(candidate - mu, axis=-1)
-        prev_norm = jnp.maximum(jnp.linalg.norm(mu, axis=-1), 1e-15)
+        # diff_norm = jnp.linalg.norm(candidate - mu, axis=-1)
+        diff_norm = safe_norm(candidate - mu, axis=-1, keepdims=False)
+        prev_norm = safe_norm(mu, axis=-1, keepdims=False)
         has_converged = (diff_norm < atol) | (diff_norm / prev_norm < rtol) | converged
 
         mu_next = jnp.where(jnp.expand_dims(has_converged, axis=-1), mu, candidate)
@@ -99,47 +97,3 @@ def _frechet_ball_forward(
     init_converged = jnp.zeros(init_mu.shape[:-1], dtype=bool)
     (final_mu, _), _ = jax.lax.scan(body, (init_mu, init_converged), xs=None, length=max_iter)
     return final_mu
-
-
-def frechet_mean(
-    x: jax.Array,
-    c: jax.Array,
-    *,
-    manifold_axis: int,
-    reduce_axis: int,
-    keepdims: bool = False,
-    max_iter: int = 100,
-    rtol: float = 1e-6,
-    atol: float = 1e-6,
-) -> jax.Array:
-    """Compute the Fréchet mean of points on the Poincaré ball."""
-    permuted, axes, red = _align_axes_for_reduction(x, manifold_axis, reduce_axis)
-    perm_shape = permuted.shape
-    other_shape = perm_shape[:-2]
-    num_points = perm_shape[-2]
-    dim = perm_shape[-1]
-
-    flat = permuted.reshape((-1, num_points, dim))
-    mean_flat = _frechet_ball_forward(flat, c, max_iter=max_iter, rtol=rtol, atol=atol)
-    mean = mean_flat.reshape(other_shape + (dim,))
-    return _restore_axes(mean, axes, red, keepdims)
-
-
-def midpoint(
-    x: jax.Array,
-    c: jax.Array,
-    *,
-    manifold_axis: int,
-    reduce_axis: int,
-    keepdims: bool = False,
-) -> jax.Array:
-    """Compute the hyperbolic midpoint across ``reduce_axis``."""
-    permuted, axes, red = _align_axes_for_reduction(x, manifold_axis, reduce_axis)
-    lam = 2 / jnp.maximum(1 - c * jnp.sum(jnp.square(permuted), axis=-1, keepdims=True), 1e-15)
-    numerator = jnp.sum(lam * permuted, axis=-2, keepdims=True)
-    denominator = jnp.maximum(jnp.sum(lam - 1, axis=-2, keepdims=True), 1e-15)
-    frac = numerator / denominator
-    norm = jnp.sum(jnp.square(frac), axis=-1, keepdims=True)
-    mid = frac / (1 + jnp.sqrt(jnp.maximum(1 - c * norm, 1e-15)))
-    mid = jnp.squeeze(mid, axis=-2)
-    return _restore_axes(mid, axes, red, keepdims)

@@ -7,10 +7,12 @@ from hypax.array import ManifoldArray
 from hypax.manifolds.poincare_ball import PoincareBall
 from hypax.nn import HAvgPool2D, HMaxPool2D
 
+from hypax.manifolds.curvature import Curvature
+
 
 def _make_input(batch=1, channels=4, height=8, width=8, value=0.05):
     data = jnp.full((batch, channels, height, width), value)
-    manifold = PoincareBall(c=1.0)
+    manifold = PoincareBall(Curvature(1.0))
     return ManifoldArray(data=data, manifold=manifold), manifold
 
 
@@ -35,22 +37,25 @@ def test_havgpool2d_midpoint_matches_frechet_on_constant_input():
     out_mean = pool_mean(x)
     out_mid = pool_mid(x)
 
-    assert jnp.allclose(out_mean.array, out_mid.array, atol=1e-6)
+    assert jnp.allclose(out_mean.data, out_mid.data, atol=1e-6)
 
 
 def test_hmaxpool2d_matches_tangent_space_pooling():
-    """HMaxPool2D should match the op_in_tangent_space construction."""
-    x, manifold = _make_input(height=6, width=6, value=0.01)
-    pool = HMaxPool2D(kernel_size=2, manifold=manifold, stride=2)
+    """HMaxPool2D should match logmap → max_pool → expmap in tangent space (NHWC)."""
+    manifold = PoincareBall(Curvature(1.0))
+    # NHWC format: (batch, height, width, channels)
+    data = jnp.full((1, 6, 6, 4), 0.01)
+    x = ManifoldArray(data=data, manifold=manifold)
+
+    pool = HMaxPool2D(kernel_size=2, stride=2)
     out = pool(x)
 
-    tangent = manifold.logmap(y=x.array, x=None, axis=1)
-    nhwc = jnp.transpose(tangent, (0, 2, 3, 1))
-    ref = nnx.max_pool(nhwc, window_shape=(2, 2), strides=(2, 2), padding="VALID")
-    ref_nchw = jnp.transpose(ref, (0, 3, 1, 2))
-    expected = manifold.expmap(v=ref_nchw, x=None, axis=1)
+    # Reference: manual logmap → max_pool → expmap in NHWC
+    tangent = manifold.logmap(data, axis=-1)
+    ref = nnx.max_pool(tangent, window_shape=(2, 2), strides=(2, 2), padding="Valid")
+    expected = manifold.expmap(ref, axis=-1)
 
-    assert jnp.allclose(out.array, expected)
+    assert jnp.allclose(out.data, expected)
 
 
 def test_pooling_rejects_raw_arrays():

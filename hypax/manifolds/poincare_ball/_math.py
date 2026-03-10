@@ -1,6 +1,6 @@
-import jax
 import jax.numpy as jnp
-
+import jax
+from hypax.utils.math import beta_func
 
 def mobius_add(x: jax.Array, y: jax.Array, c: jax.Array, axis: int = -1) -> jax.Array:
     broadcast_dim = max(x.ndim, y.ndim)
@@ -15,8 +15,6 @@ def mobius_add(x: jax.Array, y: jax.Array, c: jax.Array, axis: int = -1) -> jax.
     denominator = jnp.maximum(1 + 2 * c * xy + c**2 * x2 * y2, 1e-15)
 
     return numerator / denominator
-
-
 def project(x: jax.Array, c: jax.Array, axis: int = -1, eps: float = -1.0) -> jax.Array:
     eps = jnp.asarray(eps, dtype=x.dtype)
     eps_val = jnp.where(
@@ -25,9 +23,8 @@ def project(x: jax.Array, c: jax.Array, axis: int = -1, eps: float = -1.0) -> ja
 
     maxnorm = (1 - eps_val) / jnp.sqrt(c + 1e-15)
     maxnorm = jnp.where(c > 0, maxnorm, jnp.full_like(c, 1e15))
+    norm = safe_norm(x, axis)
 
-    norm = jnp.linalg.norm(x, axis=axis, keepdims=True, ord=2)
-    norm = jnp.maximum(norm, 1e-15)
     cond = norm > maxnorm
     projected = x / norm * maxnorm
 
@@ -35,20 +32,14 @@ def project(x: jax.Array, c: jax.Array, axis: int = -1, eps: float = -1.0) -> ja
 
 
 def expmap0(v: jax.Array, c: jax.Array, axis: int = -1):
-    v_norm = jnp.linalg.norm(v, axis=axis, keepdims=True)
-    v_norm = jnp.maximum(v_norm, 1e-15)
-
+    v_norm = safe_norm(v, axis)
     v_norm_c_sqrt = v_norm * jnp.sqrt(c)
-
     return project(jnp.tanh(v_norm_c_sqrt) * v / v_norm_c_sqrt, c, axis=axis)
 
 
 def logmap0(y: jax.Array, c: jax.Array, axis: int = -1):
-    y_norm = jnp.linalg.norm(y, axis=axis, keepdims=True)
-    y_norm = jnp.maximum(y_norm, 1e-15)
-
+    y_norm = safe_norm(y, axis)
     y_norm_c_sqrt = y_norm * jnp.sqrt(c)
-
     return jnp.atanh(y_norm_c_sqrt) * y / y_norm_c_sqrt
 
 
@@ -56,8 +47,7 @@ def expmap(x: jax.Array, v: jax.Array, c: jax.Array, axis: int = -1):
     broadcast_dim = max(x.ndim, v.ndim)
     axis = axis if axis >= 0 else broadcast_dim + axis
 
-    v_norm = jnp.linalg.norm(v, axis=axis - broadcast_dim + v.ndim, keepdims=True)
-    v_norm = jnp.maximum(v_norm, 1e-15)
+    v_norm = safe_norm(v, axis=axis - broadcast_dim + v.ndim)
 
     x_norm_sq = jnp.square(x).sum(axis=axis - broadcast_dim + x.ndim, keepdims=True)
     lambda_x = 2 / jnp.clip(1 - c * x_norm_sq, min=1e-15)
@@ -73,7 +63,7 @@ def logmap(x: jax.Array, y: jax.Array, c: jax.Array, axis: int = -1):
     axis = axis if axis >= 0 else broadcast_dim + axis
 
     min_x_y = mobius_add(-x, y, c, axis=axis)
-    min_x_y_norm = jnp.clip(jnp.linalg.norm(min_x_y, axis=axis, keepdims=True), min=1e-15)
+    min_x_y_norm = safe_norm(min_x_y, axis=axis)
 
     x_norm_sq = jnp.square(x).sum(axis=axis - broadcast_dim + x.ndim, keepdims=True)
     lambda_x = 2 / jnp.clip(1 - c * x_norm_sq, min=1e-15)
@@ -105,62 +95,6 @@ def gyration(u: jax.Array, v: jax.Array, w: jax.Array, c: jax.Array, axis: int =
     return w + 2 * (a * u + b * v) / jnp.maximum(d, 1e-15)
 
 
-def transp(x: jax.Array, y: jax.Array, v: jax.Array, c: jax.Array, axis: int = -1):
-    broadcast_dim = max(x.ndim, y.ndim, v.ndim)
-    axis = axis if axis >= 0 else broadcast_dim + axis
-
-    x_norm_sq = jnp.square(x).sum(axis=axis - broadcast_dim + x.ndim, keepdims=True)
-    lambda_x = 2 / jnp.clip(1 - c * x_norm_sq, min=1e-15)
-
-    y_norm_sq = jnp.square(y).sum(axis=axis - broadcast_dim + y.ndim, keepdims=True)
-    lambda_y = 2 / jnp.clip(1 - c * y_norm_sq, min=1e-15)
-
-    return gyration(y, -x, v, c, axis=axis) * lambda_x / lambda_y
-
-
-def dist(
-    x: jax.Array, y: jax.Array, c: jax.Array, axis: int = -1, keepdims: bool = False
-) -> jax.Array:
-    return (
-        2
-        / jnp.sqrt(c)
-        * jnp.atanh(
-            (
-                jnp.sqrt(c)
-                * jnp.linalg.norm(
-                    mobius_add(-x, y, c, axis=axis), axis=axis, keepdims=keepdims
-                )
-            )
-        )
-    )
-
-
-def inner(
-    x: jax.Array,
-    u: jax.Array,
-    v: jax.Array,
-    c: jax.Array,
-    axis: int = -1,
-    keepdims: bool = False,
-) -> jax.Array:
-    broadcast_dim = max(x.ndim, u.ndim, v.ndim)
-    axis = axis if axis >= 0 else broadcast_dim + axis
-    x_norm_sq = jnp.square(x).sum(axis=axis - broadcast_dim + x.ndim, keepdims=True)
-    lambda_x = 2 / jnp.clip(1 - c * x_norm_sq, min=1e-15)
-    dot_prod = (u * v).sum(axis=axis, keepdims=keepdims)
-    return jnp.square(lambda_x) * dot_prod
-
-
-def euc_to_tangent(
-    x: jax.Array, u: jax.Array, c: jax.Array, axis: int = -1
-) -> jax.Array:
-    broadcast_dim = max(x.ndim, u.ndim)
-    axis = axis if axis >= 0 else broadcast_dim + axis
-    x_norm_sq = jnp.square(x).sum(axis=axis - broadcast_dim + x.ndim, keepdims=True)
-    lambda_x = 2 / jnp.clip(1 - c * x_norm_sq, min=1e-15)
-    return u / jnp.square(lambda_x)
-
-
 def mobius_add_batch(x: jax.Array, y: jax.Array, c: jax.Array) -> jax.Array:
     xy = jnp.einsum("bij,bkj->bik", x, y)
     x2 = jnp.square(x).sum(axis=-1, keepdims=True)
@@ -171,35 +105,55 @@ def mobius_add_batch(x: jax.Array, y: jax.Array, c: jax.Array) -> jax.Array:
     denom = 1 + 2 * c * xy + jnp.square(c) * x2 * jnp.permute_dims(y2, (0, 2, 1))
     return num / jnp.clip(jnp.expand_dims(denom, axis=3), min=1e-15)
 
+def rescale_norm(x, in_dims, out_dims):
+    """Preserve the norm of reshaped vector.
 
-def _ensure_batch_dim(tensor: jax.Array) -> tuple[jax.Array, bool]:
-    if tensor.ndim == 3:
-        return tensor, False
-    if tensor.ndim == 2:
-        return tensor[jnp.newaxis, ...], True
-    raise ValueError("Expected tensor with 2 or 3 dimensions")
+    Apply beta-concatenation rescaling
+    When concatenating vectors in hyperbolic space, we need to rescale to preserve norm
+    beta_ni corresponds to the original dimension (in_channels)
+    beta_n corresponds to the new dimension (in_channels * kernel_vol)
+    """
+    beta_ni = beta_func(in_dims / 2, 1 / 2)
+    beta_n = beta_func(out_dims / 2, 1 / 2)
+    rescale_factor = beta_n / beta_ni
+    return x * rescale_factor
 
+def safe_arccosh(x, eps=1e-15):
+    x_square = (x - 1.0) * (x + 1.0)
+    x_square = x_square + eps
+    return jnp.log(x + jnp.sqrt(x_square))
 
-def cdist(x: jax.Array, y: jax.Array, c: jax.Array) -> jax.Array:
-    x, squeezed_x = _ensure_batch_dim(x)
-    y, squeezed_y = _ensure_batch_dim(y)
+def safe_norm(x, axis, keepdims=True, eps=1e-15):
+    norm_squared = jnp.sum(x ** 2, axis=axis, keepdims=keepdims)
+    norm_squared = norm_squared + eps
+    norm = jnp.sqrt(norm_squared)
+    return norm
 
-    if x.shape[0] != y.shape[0]:
-        if x.shape[0] == 1:
-            x = jnp.broadcast_to(x, (y.shape[0],) + x.shape[1:])
-            squeezed_x = False
-        elif y.shape[0] == 1:
-            y = jnp.broadcast_to(y, (x.shape[0],) + y.shape[1:])
-            squeezed_y = False
-        else:
-            raise ValueError(
-                f"Cannot broadcast batch dimensions: x has {x.shape[0]}, y has {y.shape[0]}"
+def poincare_hyperplane_dists(x: jax.Array, z: jax.Array, r: jax.Array | None, c: jax.Array, axis: int = -1) -> jax.Array:
+    """The Poincare signed distance to hyperplanes operation.
+
+    Args:
+        x (jax.Array): The input values.
+        z (jax.Array): The hyperbolic vectors describing the hyperplane orientations
+        r (jax.Array | None): The hyperplane offsets
+        c (jax.Array): The curvature of the Poincare disk.
+        axis (int, optional): The axis. Defaults to -1.
+
+    Returns:
+        jax.Array: signed distances of input w.r.t. the hyperplanes, denoted by v_k(x) in the HNN++ paper
+    """
+    axis_shifted_x = jnp.moveaxis(x, source=axis, destination=-1)
+
+    c_sqrt = jnp.sqrt(c)
+    lam = 2 / (1 - c * jnp.pow(axis_shifted_x, 2).sum(axis=-1, keepdims=True))
+    z_norm = safe_norm(z, axis=0)
+    if r is None:
+        dim_shifted_output = (2 * z_norm / c_sqrt * jnp.asinh(c_sqrt * lam / z_norm * jnp.matmul(axis_shifted_x, z)))
+    else:
+        two_csqrt_r = 2.0 * c_sqrt * r
+        dim_shifted_output = (2 * z_norm / c_sqrt * jnp.asinh(c_sqrt * lam / z_norm * jnp.matmul(axis_shifted_x, z)
+                * jnp.cosh(two_csqrt_r)- (lam - 1) * jnp.sinh(two_csqrt_r)
             )
+        )
 
-    diffs = mobius_add_batch(-x, y, c)
-    norm = jnp.linalg.norm(diffs, axis=-1)
-    distances = 2 / jnp.sqrt(c) * jnp.atanh(jnp.sqrt(c) * norm)
-
-    if x.shape[0] == 1 and squeezed_x and squeezed_y:
-        return distances[0]
-    return distances
+    return jnp.moveaxis(dim_shifted_output, source=-1, destination=axis)

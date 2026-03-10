@@ -1,15 +1,15 @@
-from flax import nnx
+import jax.numpy as jnp
 import optax
 from datasets import load_dataset
-import jax.numpy as jnp
-
-from tqdm.auto import tqdm
-
-from hypax.utils.data import NumpyLoader
-from hypax.opt import riemannian_adam
-from hypax.manifolds.poincare_ball import PoincareBall
+from flax import nnx
 from hypax.array import ManifoldArray
+from hypax.manifolds.curvature import Curvature
+from hypax.manifolds.poincare_ball import PoincareBall
 from hypax.nn import HAvgPool2D, HConvolution2D, HLinear, hrelu
+from hypax.nn.pooling import HMaxPool2D
+from hypax.opt import riemannian_adam
+from hypax.utils.data import NumpyLoader
+from tqdm.auto import tqdm
 
 print("Loading dataset...")
 
@@ -50,19 +50,15 @@ class HyperbolicCNN(nnx.Module):
 
         # Hyperbolic conv + activation
         x = self.conv1(x)
-        x = hrelu(x)
+        x = hrelu(x, axis=1)
         x = self.pool(x)
 
         x = self.conv2(x)
-        x = hrelu(x)
+        x = hrelu(x, axis=1)
         x = self.pool(x)
 
         # Flatten to (batch_size, 64*7*7)
-        batch_size = x.shape[0]
-        x = ManifoldArray(
-            data=x.array.reshape(batch_size, -1),
-            manifold=self.manifold
-        )
+        x = x.flatten(manifold_axis=1)
 
         # Hyperbolic linear layers
         x = self.linear1(x)
@@ -70,45 +66,52 @@ class HyperbolicCNN(nnx.Module):
         x = self.linear2(x)
 
         # Return the underlying array for loss computation
-        return x.array
+        return x.data
 
 
 print("Creating model...")
 # Create the Poincaré ball manifold with curvature c=1.0
-manifold = PoincareBall(c=1.0)
+manifold = PoincareBall(curvature=Curvature(1.0, learnable=True))
 
 # Instantiate the hyperbolic model
 model = HyperbolicCNN(rngs=nnx.Rngs(0), manifold=manifold)
-learning_rate = 0.005
-momentum = 0.9
+learning_rate = 0.001
 
-optimizer = nnx.Optimizer(model, riemannian_adam(learning_rate))
+optimizer = nnx.Optimizer(model, optax.adam(learning_rate), wrt=nnx.Param)
 metrics = nnx.MultiMetric(
     accuracy=nnx.metrics.Accuracy(),
     loss=nnx.metrics.Average("loss"),
 )
 
 
-def loss_fn(model: HyperbolicCNN, batch):
-    logits = model(jnp.expand_dims(batch["image"], 1))
+def loss_fn(model: HyperbolicCNN, image, label):
+    manifold_inputs = model.manifold.expmap(image, axis=1)
+    logits = model(manifold_inputs)
     loss = optax.softmax_cross_entropy_with_integer_labels(
-        logits=logits, labels=batch["label"]
+        logits=logits, labels=label
     ).mean()
     return loss, logits
-
 
 @nnx.jit
 def train_step(model: HyperbolicCNN, optimizer: nnx.Optimizer, metrics: nnx.MultiMetric, batch):
     grad_fn = nnx.value_and_grad(loss_fn, has_aux=True)
-    (loss, logits), grads = grad_fn(model, batch)
-    metrics.update(loss=loss, logits=logits, labels=batch["label"])
-    optimizer.update(grads)
+    inputs, labels = batch['image'], batch['label']
+    inputs = jnp.expand_dims(inputs, 1)
+    inputs /= 1.0
+    # inputs = (inputs - 0.13) / 0.30
+    (loss, logits), grads = grad_fn(model, inputs, labels)
+    metrics.update(loss=loss, logits=logits, labels=labels)
+    optimizer.update(model, grads)
 
 
 @nnx.jit
 def eval_step(model: HyperbolicCNN, metrics: nnx.MultiMetric, batch):
-    loss, logits = loss_fn(model, batch)
-    metrics.update(loss=loss, logits=logits, labels=batch["label"])
+    inputs, labels = batch['image'], batch['label']
+    # inputs = (inputs - 0.13) / 0.30
+    inputs = jnp.expand_dims(inputs, 1)
+
+    loss, logits = loss_fn(model, inputs, labels)
+    metrics.update(loss=loss, logits=logits, labels=labels)
 
 
 metrics_history = {
@@ -146,7 +149,7 @@ def eval_single_epoch():
         eval_step(model, metrics, batch)
 
 
-num_epochs = 100
+num_epochs = 10
 for epoch in tqdm(range(num_epochs), desc="Epoch"):
     train_single_epoch()
 

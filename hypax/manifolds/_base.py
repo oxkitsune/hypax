@@ -4,7 +4,6 @@ import jax
 import jax.numpy as jnp
 import typing as tp
 
-
 class Manifold(nnx.Module, ABC):
     """Abstract base class for Riemannian manifolds.
 
@@ -115,3 +114,14 @@ class Manifold(nnx.Module, ABC):
             Output on manifold
         """
         ...
+
+    def unfold(self,
+               x: jax.Array,
+               kernel_size: tuple[int, int],
+               channels: int,
+               stride: int | tuple[int, int] = 1,
+               padding: int | tuple[int, int] = 0,
+               axis: int = 1):
+        """
+
+        """
